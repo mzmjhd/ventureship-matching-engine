@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { CandidateProfile, Ventureship } from "@/utils/matchingEngine";
+import * as dotenv from "dotenv";
 
 type MatchRequestBody = {
   candidate?: CandidateProfile;
@@ -18,7 +19,8 @@ type AnthropicMessagesResponse = {
   };
 };
 
-const ANTHROPIC_MODEL = "claude-3-5-sonnet-20240620";
+const apiKey = process.env.ANTHROPIC_API_KEY;
+const ANTHROPIC_MODEL = "claude-sonnet-5";
 const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
 
 function extractSingleSentence(text: string) {
@@ -28,10 +30,32 @@ function extractSingleSentence(text: string) {
   return sentenceMatch?.[0] ?? normalized;
 }
 
+function isValidExplanation(text: string) {
+  const normalized = text.trim();
+
+  if (!normalized) {
+    return false;
+  }
+
+  if (/^(model|assistant|system|user)\s*:/i.test(normalized)) {
+    return false;
+  }
+
+  if (/claude-|anthropic|api key|json|prompt/i.test(normalized)) {
+    return false;
+  }
+
+  return true;
+}
+
+function buildFallbackSentence(candidate: CandidateProfile, topMatch: Ventureship) {
+  return `${candidate.name} is a strong fit for ${topMatch.title} because the role aligns with the candidate's core skills, traits, and available hours.`;
+}
+
 function buildPrompt(candidate: CandidateProfile, topMatch: Ventureship) {
   return [
     "Analyze why this candidate is a great fit for the ventureship below.",
-    "Return exactly one sentence, with no bullet points, no markdown, and no extra commentary.",
+    "Return exactly one sentence, with no bullet points, no markdown, no labels, no model name, and no extra commentary.",
     "Candidate:",
     JSON.stringify(candidate, null, 2),
     "Ventureship:",
@@ -57,8 +81,6 @@ export async function POST(request: Request) {
     );
   }
 
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-
   if (!apiKey) {
     return NextResponse.json(
       { error: "Missing ANTHROPIC_API_KEY environment variable." },
@@ -66,44 +88,43 @@ export async function POST(request: Request) {
     );
   }
 
-  // Commenting it out as I don't have enough credit as of yet
-  //
-  // const response = await fetch(ANTHROPIC_API_URL, {
-  //   method: "POST",
-  //   headers: {
-  //     "content-type": "application/json",
-  //     "x-api-key": apiKey,
-  //     "anthropic-version": "2023-06-01",
-  //   },
-  //   body: JSON.stringify({
-  //     model: ANTHROPIC_MODEL,
-  //     max_tokens: 120,
-  //     temperature: 0,
-  //     system:
-  //       "You write crisp hiring summaries. Always return exactly one sentence and nothing else.",
-  //     messages: [
-  //       {
-  //         role: "user",
-  //         content: [{ type: "text", text: buildPrompt(candidate, topMatch) }],
-  //       },
-  //     ],
-  //   }),
-  // });
+  const response = await fetch(ANTHROPIC_API_URL, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify({
+      model: ANTHROPIC_MODEL,
+      max_tokens: 120,
+      system:
+        "You write crisp hiring summaries. Always return exactly one sentence and nothing else.",
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "text", text: buildPrompt(candidate, topMatch) }],
+        },
+      ],
+    }),
+  });
 
-  // const data = (await response.json()) as AnthropicMessagesResponse;
+  const data = (await response.json()) as AnthropicMessagesResponse;
 
-  // if (!response.ok) {
-  //   return NextResponse.json(
-  //     {
-  //       error: data.error?.message ?? "Anthropic request failed.",
-  //     },
-  //     { status: response.status },
-  //   );
-  // }
+  if (!response.ok) {
+    return NextResponse.json(
+      {
+        error: data.error?.message ?? "Anthropic request failed.",
+      },
+      { status: response.status },
+    );
+  }
 
-  // const rawText = data.content?.map((block) => block.text).join(" ").trim() ?? "";
-  // const sentence = extractSingleSentence(rawText);
-  const sentence = "Jane Smith is an exceptional candidate for the Consumer Brand Refresh ventureship, demonstrating a strong alignment of skills and traits that meet and exceed the requirements of the role.";
+  const rawText = data.content?.map((block) => block.text).join(" ").trim() ?? "";
+  const sentence = extractSingleSentence(rawText);
+  const explanation = isValidExplanation(sentence)
+    ? sentence
+    : buildFallbackSentence(candidate, topMatch);
 
-  return NextResponse.json({ sentence });
+  return NextResponse.json({ sentence: explanation });
 }
